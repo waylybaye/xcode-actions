@@ -19,10 +19,11 @@ jobs:
       - name: Unit tests (simulator/prepare)
         run: python3 -m unittest discover -s simulator/prepare -v
 
+      # 事件流写到绝对路径：带 --package-path 时 swift test 会切到包目录，相对路径落不到工作区根目录。
       - name: Unit tests (TestReporter)
         run: |
           swift test --package-path junit-report/TestReporter \
-            --experimental-event-stream-output events.json
+            --experimental-event-stream-output "$RUNNER_TEMP/events.json"
 
       # 托管镜像装了哪些型号不固定，取一个已装 runtime 支持的 iPhone 型号来冒烟。
       - name: Pick a device type
@@ -77,4 +78,4 @@ jobs:
         uses: ./junit-report
         with:
           name: TestReporter Tests
-          events-json: events.json
+          events-json: ${{ runner.temp }}/events.json
