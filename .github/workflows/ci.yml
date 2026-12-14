@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Unit tests (simulator/prepare)
+        run: python3 -m unittest discover -s simulator/prepare -v
+
+      - name: Unit tests (TestReporter)
+        run: |
+          swift test --package-path junit-report/TestReporter \
+            --experimental-event-stream-output events.json
+
+      # 托管镜像装了哪些型号不固定，取一个已装 runtime 支持的 iPhone 型号来冒烟。
+      - name: Pick a device type
+        id: device
+        run: |
+          device_type=$(xcrun simctl list runtimes --json | python3 -c '
+          import json, sys
+          names = [
+            supported["name"]
+            for runtime in json.load(sys.stdin)["runtimes"]
+            if runtime.get("platform") == "iOS" and runtime.get("isAvailable")
+            for supported in runtime.get("supportedDeviceTypes", [])
+            if supported["name"].startswith("iPhone")
+          ]
+          print(names[0] if names else "")
+          ')
+          if [ -z "$device_type" ]; then echo "::error::No iPhone device type available"; exit 1; fi
+          echo "device_type=$device_type" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare simulator (create)
+        id: simulator
+        uses: ./simulator/prepare
+        with:
+          name: xcode-actions CI
+          device-type: ${{ steps.device.outputs.device_type }}
+
+      - name: Prepare simulator (reuse)
+        id: simulator_again
+        uses: ./simulator/prepare
+        with:
+          name: xcode-actions CI
+          device-type: ${{ steps.device.outputs.device_type }}
+
+      - name: Second run should reuse the same device
+        env:
+          first_udid: ${{ steps.simulator.outputs.udid }}
+          second_udid: ${{ steps.simulator_again.outputs.udid }}
+        run: |
+          if [ -z "$first_udid" ] || [ "$first_udid" != "$second_udid" ]; then
+            echo "::error::Expected the same UDID twice, got '$first_udid' and '$second_udid'"
+            exit 1
+          fi
+
+      - name: Shutdown simulator
+        if: always()
+        uses: ./simulator/shutdown
+        with:
+          udid: ${{ steps.simulator.outputs.udid }}
+
+      - name: Publish JUnit report
+        if: ${{ !cancelled() }}
+        uses: ./junit-report
+        with:
+          name: TestReporter Tests
+          events-json: events.json

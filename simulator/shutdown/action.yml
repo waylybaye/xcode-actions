@@ -1,0 +1,23 @@
+name: Shutdown Simulator
+description: >-
+  Shut down a simulator by UDID. Never fails: an empty UDID or an already shut down device is a no-op.
+
+inputs:
+  udid:
+    description: UDID of the simulator, usually the `udid` output of simulator/prepare.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # udid 为空（前面的步骤没跑到或失败）时直接跳过，调用方只需写 if: always()。
+    - shell: bash
+      env:
+        UDID: ${{ inputs.udid }}
+      run: |
+        if [ -z "$UDID" ]; then
+          echo "No simulator to shut down"
+          exit 0
+        fi
+        xcrun simctl shutdown "$UDID" 2>/dev/null || true

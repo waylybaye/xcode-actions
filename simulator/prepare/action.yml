@@ -1,0 +1,37 @@
+name: Prepare Simulator
+description: >-
+  Find or create an iOS simulator by name and output its UDID.
+  The device is left in Shutdown state; it is never booted or deleted here.
+
+inputs:
+  name:
+    description: >-
+      Simulator name. A device with this name on the selected runtime is reused if it exists,
+      otherwise it is created.
+    required: true
+  device-type:
+    description: Device type name as shown by `xcrun simctl list devicetypes`, e.g. "iPhone 17".
+    required: true
+  ios-version:
+    description: >-
+      iOS major version, e.g. "18". The highest installed runtime of that major version that
+      supports the device type is used. Leave empty to search all installed iOS runtimes.
+    required: false
+    default: ''
+
+outputs:
+  udid:
+    description: UDID of the simulator.
+    value: ${{ steps.prepare.outputs.udid }}
+
+runs:
+  using: composite
+  steps:
+    # 输入经环境变量传入，不拼进脚本文本，避免注入与引号问题。
+    - id: prepare
+      shell: bash
+      env:
+        DEVICE_NAME: ${{ inputs.name }}
+        DEVICE_TYPE: ${{ inputs.device-type }}
+        IOS_VERSION: ${{ inputs.ios-version }}
+      run: python3 "$GITHUB_ACTION_PATH/prepare.py"

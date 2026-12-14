@@ -1,0 +1,47 @@
+name: JUnit Test Report
+description: >-
+  Convert an .xcresult bundle or Swift Testing event stream files to JUnit XML and publish it
+  as a check run via dorny/test-reporter. Requires `checks: write` permission.
+
+inputs:
+  name:
+    description: Name of the check run that shows the test report.
+    required: true
+  xcresult:
+    description: Path to an .xcresult bundle produced by `xcodebuild test`. macOS only.
+    required: false
+    default: ''
+  events-json:
+    description: >-
+      Swift Testing event stream files produced by
+      `swift test --experimental-event-stream-output`, one path per line.
+    required: false
+    default: ''
+  output:
+    description: Path of the generated JUnit XML, relative to the workspace.
+    required: false
+    default: junit-report.xml
+
+outputs:
+  report:
+    description: Path of the generated JUnit XML.
+    value: ${{ steps.convert.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - id: convert
+      shell: bash
+      env:
+        XCRESULT: ${{ inputs.xcresult }}
+        EVENTS_JSON: ${{ inputs.events-json }}
+        OUTPUT: ${{ inputs.output }}
+      run: bash "$GITHUB_ACTION_PATH/convert.sh"
+
+    - uses: dorny/test-reporter@v2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ steps.convert.outputs.report }}
+        reporter: java-junit
+        fail-on-error: true
+        use-actions-summary: false
