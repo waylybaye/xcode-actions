@@ -115,6 +115,23 @@ steps:
   `~/Library/Caches/xcode-actions/test-reporter/`（Linux 为 `~/.cache/...`）。
   home 目录跨 job 保留的机器上只有首次和 action 升级后需要编译；每次都是全新环境的机器每次都要编译（约 20 秒）。
 - 需要 runner 上有 Swift 6.2 及以上的工具链。
+- 传 `xcresult` 时，失败用例上挂着的崩溃日志（`.ips`）会写进报告。被测进程崩溃时结果包里的失败信息只有一句
+  `Crash: <进程名>`；报告会在 failure 的 `message` 后追加一行摘要（异常类型、信号，以及崩溃线程里第一个带源码位置的栈帧），
+  正文里附上崩溃线程的前 25 个栈帧：
+
+  ```text
+  Crash: SampleApp
+  EXC_BREAKPOINT (SIGTRAP) in Sidebar.body.getter (Sidebar.swift:42)
+
+  Crash log: EXC_BREAKPOINT (SIGTRAP)
+  Crashed thread:
+    0  libswiftCore.dylib  _assertionFailure(_:_:file:line:flags:)
+    1  SwiftUICore  EnvironmentObject.wrappedValue.getter
+    2  SampleApp.debug.dylib  Sidebar.body.getter (Sidebar.swift:42)
+  ```
+
+  崩溃日志由 `xcresulttool export attachments` 导出，尽力而为：结果包里没有崩溃日志、或导出失败时，报告与不带这项功能时完全一样。
+  崩溃日志里若带进程留下的说明文字（`asi` 字段）会一并写出；实测 iOS 模拟器上的崩溃日志没带 `Fatal error: …` 这类文字，能拿到的是异常与调用栈。
 
 ## 开发
 

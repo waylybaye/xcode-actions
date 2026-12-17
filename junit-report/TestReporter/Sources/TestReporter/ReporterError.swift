@@ -12,6 +12,7 @@ enum ReporterError: Error, LocalizedError {
   case fileNotFound(String)
   case invalidJSON(String)
   case writeError(String)
+  case invalidCrashLog(String)
 
   var errorDescription: String? {
     switch self {
@@ -21,6 +22,8 @@ enum ReporterError: Error, LocalizedError {
       return "Invalid JSON: \(message)"
     case .writeError(let message):
       return "Write error: \(message)"
+    case .invalidCrashLog(let message):
+      return "Invalid crash log: \(message)"
     }
   }
 }
