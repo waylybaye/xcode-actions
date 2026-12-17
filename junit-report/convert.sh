@@ -3,7 +3,7 @@
 # 把测试结果转成 JUnit XML：按需编译本目录自带的 TestReporter，再用它转换。
 #
 # 输入（环境变量，由 action.yml 传入）：
-#   XCRESULT     .xcresult 结果包路径（xcodebuild test 的产物）
+#   XCRESULT     .xcresult 结果包路径（xcodebuild test 的产物）。失败用例上挂着的崩溃日志会一并写进报告
 #   EVENTS_JSON  Swift Testing 事件流文件（swift test --experimental-event-stream-output），每行一个路径
 #   OUTPUT       JUnit XML 输出路径
 # XCRESULT 与 EVENTS_JSON 二选一。
@@ -105,11 +105,41 @@ validate_inputs() {
   done
 }
 
+# 导出失败用例上挂着的崩溃日志（.ips），把目录写入全局变量 crash_logs_directory。
+#
+# 被测进程崩溃时，测试结果里只有一句 "Crash: <进程名>"，异常类型和崩溃线程的调用栈在 Xcode
+# 挂到该用例上的崩溃日志里。--only-failures 与 --filter 把导出范围收到这些文件：
+# 截图、录屏一类的附件可能很大，报告用不上。
+#
+# 尽力而为：崩溃日志只是给报告加细节。导出失败（比如旧版 xcresulttool 没有这个子命令）时
+# crash_logs_directory 留空，报告照常生成，只是不带这些细节。
+export_crash_logs() {
+  crash_logs_directory="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/test-reporter-crash-logs.XXXXXX")"
+  if ! xcrun xcresulttool export attachments \
+    --path "$XCRESULT" \
+    --output-path "$crash_logs_directory" \
+    --only-failures \
+    --filter '*.ips' > /dev/null; then
+    echo "Could not export crash logs from $XCRESULT, the report will not include them"
+    rm -rf "$crash_logs_directory"
+    crash_logs_directory=""
+  fi
+}
+
 convert() {
   mkdir -p "$(dirname "$OUTPUT")"
   if [ -n "$XCRESULT" ]; then
+    local crash_log_arguments=()
+    export_crash_logs
+    if [ -n "$crash_logs_directory" ]; then
+      crash_log_arguments=(--attachments "$crash_logs_directory")
+    fi
+    # 空数组的展开写成 ${array[@]+...}：macOS 自带的 bash 3.2 在 set -u 下直接展开空数组会报 unbound variable。
     xcrun xcresulttool get test-results tests --path "$XCRESULT" \
-      | "$reporter_binary" --output "$OUTPUT"
+      | "$reporter_binary" ${crash_log_arguments[@]+"${crash_log_arguments[@]}"} --output "$OUTPUT"
+    if [ -n "$crash_logs_directory" ]; then
+      rm -rf "$crash_logs_directory"
+    fi
   else
     "$reporter_binary" --input-json "${event_files[@]}" --output "$OUTPUT"
   fi

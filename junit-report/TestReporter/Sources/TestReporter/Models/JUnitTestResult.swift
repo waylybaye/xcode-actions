@@ -50,11 +50,16 @@ struct JUnitTestCase: Sendable {
 
 /// JUnit XML failure element.
 struct JUnitFailure: Sendable {
+  /// The `message` attribute: a short description, shown wherever space is tight.
   let message: String
   let type: String
+  /// The element's text: the full account, such as a crash stack.
+  /// `nil` repeats `message`, which is all most failures have.
+  let details: String?
 
-  init(message: String, type: String = "Failure") {
+  init(message: String, type: String = "Failure", details: String? = nil) {
     self.message = message
     self.type = type
+    self.details = details
   }
 }

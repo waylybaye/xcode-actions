@@ -9,6 +9,11 @@ import Foundation
 
 /// Parses Xcode test nodes into JUnit test suites.
 struct TestNodeParser: Sendable {
+  /// Crash logs attached to the tests. A test that crashed its host process only
+  /// reports "Crash: <process>"; its crash log adds the exception and the stack.
+  var crashLogs = CrashLogIndex.empty
+  var crashLogFormatter = CrashLogFormatter()
+
   /// Parses the root test result and returns JUnit test suites.
   func parse(_ testResult: XcodeTestResult) -> JUnitTestSuites {
     var suites = JUnitTestSuites()
@@ -56,6 +61,9 @@ struct TestNodeParser: Sendable {
       // Create test case
       let classname = path.joined(separator: ".")
       let children = node.children ?? []
+      // Attachments are recorded per test, so every failed argument of a
+      // parameterized test gets the crash logs of that test.
+      let crashLogs = crashLogs.crashLogs(for: node)
 
       // Check if this is a parameterized test (has Arguments children)
       let argumentNodes = children.filter { $0.nodeType == .arguments }
@@ -68,7 +76,8 @@ struct TestNodeParser: Sendable {
             name: "\(node.name) \(argNode.name)",
             result: argNode.result,
             duration: argNode.durationInSeconds ?? 0,
-            failureMessages: extractFailureMessages(from: argNode.children ?? [])
+            failureMessages: extractFailureMessages(from: argNode.children ?? []),
+            crashLogs: crashLogs
           )
           addTestCase(testCase, suiteName: classname, suites: &suites)
         }
@@ -79,7 +88,8 @@ struct TestNodeParser: Sendable {
           name: node.name,
           result: node.result,
           duration: node.durationInSeconds ?? 0,
-          failureMessages: extractFailureMessages(from: children)
+          failureMessages: extractFailureMessages(from: children),
+          crashLogs: crashLogs
         )
         addTestCase(testCase, suiteName: classname, suites: &suites)
       }
@@ -102,7 +112,8 @@ struct TestNodeParser: Sendable {
     name: String,
     result: TestNode.TestResult?,
     duration: Double,
-    failureMessages: [String]
+    failureMessages: [String],
+    crashLogs: [CrashLog]
   ) -> JUnitTestCase {
     var testCase = JUnitTestCase(
       classname: classname,
@@ -113,7 +124,10 @@ struct TestNodeParser: Sendable {
     switch result {
     case .failed:
       let message = failureMessages.joined(separator: "\n")
-      testCase.failure = JUnitFailure(message: message.isEmpty ? "Test failed" : message)
+      testCase.failure = makeFailure(
+        message: message.isEmpty ? "Test failed" : message,
+        crashLogs: crashLogs
+      )
     case .skipped:
       testCase.skipped = true
     case .passed, .expectedFailure, .unknown, .none:
@@ -122,6 +136,23 @@ struct TestNodeParser: Sendable {
     }
 
     return testCase
+  }
+
+  /// Builds the failure of a test case, adding what its crash logs say.
+  ///
+  /// The message gains one line per crash log, naming the exception and where it was
+  /// raised. The body repeats the message and adds the stack of the crashed thread.
+  /// Without crash logs the failure is the message alone.
+  private func makeFailure(message: String, crashLogs: [CrashLog]) -> JUnitFailure {
+    guard !crashLogs.isEmpty else {
+      return JUnitFailure(message: message)
+    }
+
+    let headlines = crashLogs.compactMap(crashLogFormatter.headline(for:))
+    let fullMessage = ([message] + headlines).joined(separator: "\n")
+    let details = ([fullMessage] + crashLogs.map(crashLogFormatter.details(for:)))
+      .joined(separator: "\n\n")
+    return JUnitFailure(message: fullMessage, details: details)
   }
 
   /// Extracts failure messages from child nodes.

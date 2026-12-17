@@ -55,7 +55,7 @@ struct JUnitXMLGenerator: Sendable {
       if let failure = testCase.failure {
         xml += "      <failure message=\"\(escapeXML(failure.message))\" "
         xml += "type=\"\(escapeXML(failure.type))\">"
-        xml += escapeXML(failure.message)
+        xml += escapeXML(failure.details ?? failure.message)
         xml += "</failure>\n"
       }
 

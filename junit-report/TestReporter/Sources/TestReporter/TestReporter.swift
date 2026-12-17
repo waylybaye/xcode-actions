@@ -25,6 +25,11 @@ struct TestReporter: ParsableCommand {
         # Read from stdin, write to stdout
         xcresulttool get test-results tests --path test.xcresult | test-reporter
 
+        # Add the crash logs of tests that crashed their host process
+        xcresulttool export attachments --path test.xcresult --output-path crash-logs \\
+          --only-failures --filter '*.ips'
+        test-reporter --input test-results.json --attachments crash-logs --output junit.xml
+
         # Convert Swift Testing JSON events
         swift test --experimental-event-stream-output > events.json 2>&1
         test-reporter --input-json events.json --output junit.xml
@@ -43,6 +48,15 @@ struct TestReporter: ParsableCommand {
     help: "Input JSON event files (Swift Testing format)"
   )
   var inputJSON: [String] = []
+
+  @Option(
+    name: [.customLong("attachments")],
+    help: """
+      Directory written by 'xcrun xcresulttool export attachments'. Crash logs (.ips) found \
+      there are added to the failures of the tests they are attached to.
+      """
+  )
+  var attachments: String?
 
   @Option(name: [.short, .long], help: "Output XML file path (use '-' for stdout)")
   var output: String = "-"
@@ -113,7 +127,15 @@ struct TestReporter: ParsableCommand {
     }
 
     // Convert to JUnit
-    let parser = TestNodeParser()
+    var parser = TestNodeParser()
+    if let attachments {
+      let crashLogs = CrashLogIndex(attachmentsDirectory: URL(fileURLWithPath: attachments))
+      // Crash logs only add detail: say what was skipped and write the report anyway.
+      for warning in crashLogs.warnings {
+        FileHandle.standardError.write(Data("warning: \(warning)\n".utf8))
+      }
+      parser.crashLogs = crashLogs
+    }
     return parser.parse(testResult)
   }
 }
