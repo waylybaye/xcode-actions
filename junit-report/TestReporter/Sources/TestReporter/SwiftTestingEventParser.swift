@@ -58,6 +58,8 @@ struct SwiftTestingEventParser: Sendable {
     var testStarts: [String: Double] = [:]  // testID -> start time
     var testResults: [String: TestExecutionResult] = [:]  // testID -> result
     var testCaseResults: [TestCaseKey: TestCaseResult] = [:]  // (testID, caseID) -> result
+    // 被重复执行过（出现过 iteration > 1）的用例，见 testEnded 分支的说明
+    var repeatedTestIDs: Set<String> = []
 
     for line in lines {
       guard let lineData = line.data(using: .utf8) else { continue }
@@ -100,6 +102,10 @@ struct SwiftTestingEventParser: Sendable {
         {
           let timestamp = payload.instant?.since1970 ?? 0
 
+          if let testID = payload.testID, let iteration = payload.iteration, iteration > 1 {
+            repeatedTestIDs.insert(testID)
+          }
+
           switch eventKind {
           case .testStarted:
             if let testID = payload.testID {
@@ -122,10 +128,22 @@ struct SwiftTestingEventParser: Sendable {
                 existingResult?.failureMessage
                 ?? (failed ? payload.messages?.first(where: { $0.symbol == "fail" })?.text : nil)
 
+              // 用 `--maximum-repetitions` 重复执行时，事件流会保留每一次 iteration 的 issue，
+              // 而重试通过的用例 Swift Testing 最终判为通过（testEnded 的 symbol 为 pass）。
+              // 这时只能以 testEnded 为准：6.4 的事件流里参数化用例的各个 case 不带
+              // `_testCase` 标识，全都折叠在同一个 testID 下，无法按 case 判断「最后一次」。
+              // 没被重复执行过的用例保持原判定。
+              let finallyPassed: Bool
+              if repeatedTestIDs.contains(testID) {
+                finallyPassed = passed && !failed
+              } else {
+                finallyPassed = (passed && !failed) && existingResult?.failureMessage == nil
+              }
+
               testResults[testID] = TestExecutionResult(
                 duration: duration,
-                passed: (passed && !failed) && existingResult?.failureMessage == nil,
-                failureMessage: failureMessage,
+                passed: finallyPassed,
+                failureMessage: finallyPassed ? nil : failureMessage,
                 skipped: existingResult?.skipped ?? false
               )
             }
@@ -136,6 +154,13 @@ struct SwiftTestingEventParser: Sendable {
             {
               let key = TestCaseKey(testID: testID, caseID: testCase.id)
               testCaseStarts[key] = timestamp
+
+              // 同一个参数 case 开始新的 iteration：之前记下的失败已被这次重跑取代，
+              // 最终结果以最后一次 iteration 为准。
+              if let iteration = payload.iteration, iteration > 1 {
+                testCaseResults[key]?.passed = true
+                testCaseResults[key]?.failureMessage = nil
+              }
             }
 
           case .testCaseEnded:
@@ -191,13 +216,22 @@ struct SwiftTestingEventParser: Sendable {
                 // Regular test failure
                 if var result = testResults[testID] {
                   result.passed = false
-                  result.failureMessage = failureMessage
+                  // 参数化用例的各个 case 折叠在同一个 testID 下且可能并行交错，
+                  // 较早 iteration 的 issue 不覆盖较晚 iteration 的失败信息，
+                  // 让失败信息尽量来自最后一次执行。
+                  let isOlderIteration =
+                    (payload.iteration ?? 0) < (result.failureIteration ?? 0)
+                  if !isOlderIteration {
+                    result.failureMessage = failureMessage
+                    result.failureIteration = payload.iteration
+                  }
                   testResults[testID] = result
                 } else {
                   testResults[testID] = TestExecutionResult(
                     duration: 0,
                     passed: false,
-                    failureMessage: failureMessage
+                    failureMessage: failureMessage,
+                    failureIteration: payload.iteration
                   )
                 }
               }
@@ -395,6 +429,8 @@ private struct TestExecutionResult {
   var duration: Double
   var passed: Bool
   var failureMessage: String?
+  /// `failureMessage` 来自第几次 iteration；事件流不带 iteration 时为 nil。
+  var failureIteration: Int? = nil
   var skipped: Bool = false
 }
 

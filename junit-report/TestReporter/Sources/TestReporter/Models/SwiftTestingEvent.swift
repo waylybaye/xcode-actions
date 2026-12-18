@@ -148,6 +148,13 @@ struct EventPayload: Codable, Sendable {
   /// 用于区分「真实失败」与「已知问题（withKnownIssue）」，缺失时按失败处理。
   let issue: IssueInfo?
 
+  /// 第几次执行，从 1 开始。
+  ///
+  /// `swift test --maximum-repetitions N` 重复执行用例时，6.4 起的事件流会在
+  /// `testCaseStarted` / `issueRecorded` / `testCaseEnded` 上带这个字段；
+  /// 更早的事件流（以及 `--event-stream-version 0`）没有它。
+  let iteration: Int?
+
   /// Timestamp of the event
   let instant: Instant?
 
