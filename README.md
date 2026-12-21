@@ -171,7 +171,9 @@ steps:
 
 - 只用 `curl`（8 及以上，要认调用方给的 `x-amz-content-sha256`；已在 macOS 自带的 8.14 上实测）、`jq`、`shasum`。
   macOS 15 起系统自带全部三个；Ubuntu 24.04 runner 也都有
-- 密钥经 stdin 交给 curl，不出现在进程参数里（同一台 self-hosted runner 上 `ps` 看得到别的进程的参数）
+- 密钥经 stdin 交给 curl，不出现在进程参数里（同一台 self-hosted runner 上 `ps` 看得到别的进程的参数）；
+  写进 curl 配置前转义 `\` 和 `"`，否则含这两个字符的密钥会被读错
+- 带 `--globoff`：curl 默认把上传文件的路径当 glob 展开，文件名里的 `[1-2]`、`{a,b}` 会让它找不到文件
 - `x-amz-content-sha256` 填文件的真实哈希，存储端会校验，传坏了直接拒收
 - 每个文件最多试 3 次，**成败只看 HTTP 状态码**：macOS 自带的 curl 8.14 带上 `--retry` 时，
   连接被拒也返回 0，所以不能靠 curl 的退出码

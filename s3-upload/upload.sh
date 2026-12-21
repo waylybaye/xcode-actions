@@ -58,6 +58,15 @@ content_type() {
   esac
 }
 
+# curl 配置文件里双引号内的 \ 和 " 是转义符：密钥里有的话不先转义就会被读错，签名对不上
+config_escape() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '%s' "$value"
+}
+curl_user="$(config_escape "${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}")"
+
 response_body="$(mktemp)"
 trap 'rm -f "$response_body"' EXIT
 
@@ -67,12 +76,13 @@ trap 'rm -f "$response_body"' EXIT
 # 连接被拒（exit 7）也会返回 0。所以这里不用 --retry，重试由调用方自己做。
 #
 # - 密钥经 -K - 从 stdin 交给 curl，不进 argv（同一台 self-hosted runner 上 ps 看得到别的进程的参数）
+# - --globoff：curl 默认把 --upload-file 的路径当 glob 展开，文件名里的 [1-2]、{a,b} 会让它找不到文件
 # - x-amz-content-sha256 填文件的真实哈希而不是 UNSIGNED-PAYLOAD：存储端会校验，传坏了直接拒收
 put_object() {
   local file="$1" url="$2" payload_hash
   payload_hash="$(shasum -a 256 "$file" | cut -d ' ' -f 1)"
-  printf 'user = "%s:%s"\n' "$S3_ACCESS_KEY_ID" "$S3_SECRET_ACCESS_KEY" |
-    curl --silent --show-error \
+  printf 'user = "%s"\n' "$curl_user" |
+    curl --silent --show-error --globoff \
       --aws-sigv4 "aws:amz:${region}:s3" \
       -K - \
       -H "Content-Type: $(content_type "$file")" \

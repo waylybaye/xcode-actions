@@ -23,7 +23,8 @@ from fake_s3 import FakeS3, sigv4_signature
 
 SCRIPT = Path(__file__).with_name("upload.sh")
 ACCESS_KEY_ID = "TESTACCESSKEYID"
-SECRET_ACCESS_KEY = "test/secret+key=with-symbols"
+# 含 \ 和 "：curl 配置文件里引号内的这两个字符是转义符，没处理会把密钥读错
+SECRET_ACCESS_KEY = 'test/secret+key=with\\back"quote'
 BUCKET = "screenshots"
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -32,6 +33,8 @@ FIXTURE_FILES = {
   "Screen_DAMA_26.12.5_0_light.png": b"\x89PNG light",
   "Screen_DAMA_26.12.5，英文_1_dark.png": b"\x89PNG dark english",
   "nested/with space+plus.png": b"\x89PNG nested",
+  # curl 默认对 --upload-file 的路径做 glob 展开（[1-2]、{x,y}），#Preview 的 displayName 里出现括号并不稀奇
+  "glob[1-2]{x,y}.png": b"\x89PNG glob",
   "meta.json": b'{"files": 3}\n',
   "notes": b"no extension",
 }
@@ -126,6 +129,7 @@ class UploadBehavior(unittest.TestCase):
     expected = sorted([
       ("Screen_DAMA_26.12.5_0_light.png", "image/png", FIXTURE_FILES["Screen_DAMA_26.12.5_0_light.png"]),
       ("Screen_DAMA_26.12.5，英文_1_dark.png", "image/png", FIXTURE_FILES["Screen_DAMA_26.12.5，英文_1_dark.png"]),
+      ("glob[1-2]{x,y}.png", "image/png", FIXTURE_FILES["glob[1-2]{x,y}.png"]),
       ("meta.json", "application/json", FIXTURE_FILES["meta.json"]),
       ("nested/with space+plus.png", "image/png", FIXTURE_FILES["nested/with space+plus.png"]),
       ("notes", "application/octet-stream", FIXTURE_FILES["notes"]),
