@@ -19,6 +19,68 @@ jobs:
       - name: Unit tests (simulator/prepare)
         run: python3 -m unittest discover -s simulator/prepare -v
 
+      - name: Tests (s3-upload)
+        run: python3 -m unittest discover -s s3-upload -v
+
+      # 冒烟：经 action.yml 真跑一遍，验的是输入到环境变量的映射和 prefix 输出（单测只覆盖 upload.sh）。
+      # 假 S3 在后台一直跑到 job 结束；它把签名通过的对象逐行记到 objects 文件里。
+      - name: Start fake S3 (s3-upload smoke)
+        id: fake_s3
+        run: |
+          state="$RUNNER_TEMP/fake-s3"
+          mkdir -p "$state"
+          python3 s3-upload/fake_s3.py serve "$state" ci-access-key ci-secret-key > "$state/server.log" 2>&1 &
+          server_pid=$!
+          # 托管 runner 上冷启动的 python3 可能要好几秒，最多等 30 秒；进程先退出了就不用再等
+          for _ in $(seq 300); do
+            [ -s "$state/endpoint" ] && break
+            kill -0 "$server_pid" 2>/dev/null || break
+            sleep 0.1
+          done
+          if [ ! -s "$state/endpoint" ]; then
+            echo "::error::fake S3 did not start"
+            cat "$state/server.log"
+            exit 1
+          fi
+          echo "endpoint=$(cat "$state/endpoint")" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/smoke/nested"
+          echo light > "$RUNNER_TEMP/smoke/Screen，英文_0_light.png"
+          echo nested > "$RUNNER_TEMP/smoke/nested/with space.png"
+
+      - name: Upload (s3-upload smoke)
+        id: upload
+        uses: ./s3-upload
+        with:
+          source-dir: ${{ runner.temp }}/smoke
+          bucket: ci-bucket
+          endpoint: ${{ steps.fake_s3.outputs.endpoint }}
+          access-key-id: ci-access-key
+          secret-access-key: ci-secret-key
+          prefix: smoke/run-${{ github.run_id }}
+
+      - name: Check uploaded objects (s3-upload smoke)
+        env:
+          prefix: ${{ steps.upload.outputs.prefix }}
+          expected_prefix: smoke/run-${{ github.run_id }}
+        run: |
+          if [ "$prefix" != "$expected_prefix" ]; then
+            echo "::error::Expected prefix '$expected_prefix', got '$prefix'"
+            exit 1
+          fi
+          objects="$RUNNER_TEMP/fake-s3/objects"
+          # 假 S3 每 0.1 秒落一次盘，等它把两个对象都记下来（托管 runner 慢，最多等 30 秒）
+          for _ in $(seq 300); do
+            [ "$(wc -l < "$objects")" -ge 2 ] && break
+            sleep 0.1
+          done
+          expected=$(printf '%s\n' "ci-bucket/$prefix/Screen，英文_0_light.png" "ci-bucket/$prefix/nested/with space.png" | sort)
+          actual=$(sort "$objects")
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Uploaded objects differ from the source directory"
+            diff <(echo "$expected") <(echo "$actual") || true
+            exit 1
+          fi
+
       # 事件流写到绝对路径：带 --package-path 时 swift test 会切到包目录，相对路径落不到工作区根目录。
       - name: Unit tests (TestReporter)
         run: |

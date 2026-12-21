@@ -1,0 +1,53 @@
+name: S3 Upload
+description: >-
+  Upload every file in a directory to an S3-compatible bucket (Cloudflare R2, AWS S3) under one key prefix.
+  Requests are signed by the runner's own curl (--aws-sigv4); no third-party code handles the credentials.
+
+inputs:
+  source-dir:
+    description: Directory to upload. Every file below it is uploaded; the key keeps its path relative to this directory.
+    required: true
+  bucket:
+    description: Bucket name.
+    required: true
+  endpoint:
+    description: >-
+      Endpoint URL without the bucket, e.g. "https://<account-id>.r2.cloudflarestorage.com"
+      or "https://s3.us-east-1.amazonaws.com".
+    required: true
+  access-key-id:
+    description: Access key ID.
+    required: true
+  secret-access-key:
+    description: Secret access key.
+    required: true
+  region:
+    description: Signing region. Cloudflare R2 uses "auto"; for AWS S3 use the bucket's region.
+    required: false
+    default: auto
+  prefix:
+    description: Key prefix for the uploaded objects. Leave empty to use a random UUID.
+    required: false
+    default: ''
+
+outputs:
+  prefix:
+    description: >-
+      The key prefix actually used. A file at "<source-dir>/a/b.png" is stored as "<prefix>/a/b.png".
+    value: ${{ steps.upload.outputs.prefix }}
+
+runs:
+  using: composite
+  steps:
+    # 输入经环境变量传入，不拼进脚本文本，避免注入与引号问题；密钥在日志里由 GitHub 自动打码。
+    - id: upload
+      shell: bash
+      env:
+        SOURCE_DIR: ${{ inputs.source-dir }}
+        S3_BUCKET: ${{ inputs.bucket }}
+        S3_ENDPOINT: ${{ inputs.endpoint }}
+        S3_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        S3_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        S3_REGION: ${{ inputs.region }}
+        OBJECT_PREFIX: ${{ inputs.prefix }}
+      run: bash "$GITHUB_ACTION_PATH/upload.sh"
