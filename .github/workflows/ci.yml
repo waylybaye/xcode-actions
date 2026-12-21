@@ -28,12 +28,20 @@ jobs:
         id: fake_s3
         run: |
           state="$RUNNER_TEMP/fake-s3"
-          python3 s3-upload/fake_s3.py serve "$state" ci-access-key ci-secret-key &
-          for _ in $(seq 50); do
+          mkdir -p "$state"
+          python3 s3-upload/fake_s3.py serve "$state" ci-access-key ci-secret-key > "$state/server.log" 2>&1 &
+          server_pid=$!
+          # 托管 runner 上冷启动的 python3 可能要好几秒，最多等 30 秒；进程先退出了就不用再等
+          for _ in $(seq 300); do
             [ -s "$state/endpoint" ] && break
+            kill -0 "$server_pid" 2>/dev/null || break
             sleep 0.1
           done
-          if [ ! -s "$state/endpoint" ]; then echo "::error::fake S3 did not start"; exit 1; fi
+          if [ ! -s "$state/endpoint" ]; then
+            echo "::error::fake S3 did not start"
+            cat "$state/server.log"
+            exit 1
+          fi
           echo "endpoint=$(cat "$state/endpoint")" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/smoke/nested"
           echo light > "$RUNNER_TEMP/smoke/Screen，英文_0_light.png"
@@ -60,8 +68,8 @@ jobs:
             exit 1
           fi
           objects="$RUNNER_TEMP/fake-s3/objects"
-          # 假 S3 每 0.1 秒落一次盘，等它把两个对象都记下来
-          for _ in $(seq 50); do
+          # 假 S3 每 0.1 秒落一次盘，等它把两个对象都记下来（托管 runner 慢，最多等 30 秒）
+          for _ in $(seq 300); do
             [ "$(wc -l < "$objects")" -ge 2 ] && break
             sleep 0.1
           done
