@@ -7,6 +7,7 @@ Xcode 项目 CI 里反复出现的几段脚本，收成可复用的 GitHub Actio
 | [`simulator/prepare`](simulator/prepare) | 按名字找到或创建一台 iOS 模拟器，输出 UDID |
 | [`simulator/shutdown`](simulator/shutdown) | 按 UDID 关闭模拟器，永不失败 |
 | [`junit-report`](junit-report) | 把 `.xcresult` 或 Swift Testing 事件流转成 JUnit XML 并发布为 check run |
+| [`s3-upload`](s3-upload) | 把一个目录上传到 S3 兼容存储（Cloudflare R2、AWS S3），只用系统自带的 curl 签名 |
 
 都是 composite action。composite action 的步骤不支持 `timeout-minutes`，也没有 `post` 钩子，
 所以**超时、`continue-on-error` 和收尾的 `if: always()` 要写在调用方**——下面的示例都写全了，照抄即可。
@@ -133,6 +134,53 @@ steps:
   崩溃日志由 `xcresulttool export attachments` 导出，尽力而为：结果包里没有崩溃日志、或导出失败时，报告与不带这项功能时完全一样。
   崩溃日志里若带进程留下的说明文字（`asi` 字段）会一并写出；实测 iOS 模拟器上的崩溃日志没带 `Fatal error: …` 这类文字，能拿到的是异常与调用栈。
 
+## s3-upload
+
+```yaml
+- name: Upload Screenshots
+  id: upload
+  timeout-minutes: 5
+  uses: waylybaye/xcode-actions/s3-upload@v1
+  with:
+    source-dir: screenshots
+    bucket: ${{ secrets.R2_BUCKET }}
+    endpoint: ${{ secrets.R2_ENDPOINT }}
+    access-key-id: ${{ secrets.R2_ACCESS_ID }}
+    secret-access-key: ${{ secrets.R2_ACCESS_KEY }}
+
+# 文件 screenshots/a/b.png 的公开地址：<R2 公开域名>/<prefix>/a/b.png
+- run: echo "${{ secrets.R2_PUBLIC_URL }}/${{ steps.upload.outputs.prefix }}/a/b.png"
+```
+
+| 输入 | 必填 | 说明 |
+| --- | --- | --- |
+| `source-dir` | 是 | 要上传的目录，下面所有文件都传，key 保留相对这个目录的路径 |
+| `bucket` | 是 | bucket 名 |
+| `endpoint` | 是 | 不含 bucket 的地址，如 `https://<account-id>.r2.cloudflarestorage.com` |
+| `access-key-id` | 是 | Access Key ID |
+| `secret-access-key` | 是 | Secret Access Key |
+| `region` | 否 | 签名用的区域，默认 `auto`（R2 的写法）；AWS S3 填 bucket 所在区域 |
+| `prefix` | 否 | 对象 key 的前缀；留空则用一个随机 UUID |
+
+| 输出 | 说明 |
+| --- | --- |
+| `prefix` | 实际用的前缀。`<source-dir>/a/b.png` 存为 `<prefix>/a/b.png` |
+
+为什么不用现成的第三方上传 action：它们要拿到存储密钥，打包的依赖（往往是整个 AWS SDK）随版本一起换。
+这里签名交给 runner 自带的 `curl --aws-sigv4`，脚本只有一个文件，看得完：
+
+- 只用 `curl`（8 及以上，要认调用方给的 `x-amz-content-sha256`；已在 macOS 自带的 8.14 上实测）、`jq`、`shasum`。
+  macOS 15 起系统自带全部三个；Ubuntu 24.04 runner 也都有
+- 密钥经 stdin 交给 curl，不出现在进程参数里（同一台 self-hosted runner 上 `ps` 看得到别的进程的参数）
+- `x-amz-content-sha256` 填文件的真实哈希，存储端会校验，传坏了直接拒收
+- 每个文件最多试 3 次，**成败只看 HTTP 状态码**：macOS 自带的 curl 8.14 带上 `--retry` 时，
+  连接被拒也返回 0，所以不能靠 curl 的退出码
+- 不设 ACL。R2 本来就不支持 ACL，公开访问靠 bucket 的公开域名；AWS S3 要公开读请用 bucket policy
+
+从 `shallwefootball/upload-s3-action` 迁过来：输入改成连字符写法（`aws_key_id` → `access-key-id`，
+`aws_secret_access_key` → `secret-access-key`，`aws_bucket` → `bucket`，`source_dir` → `source-dir`），
+输出 `object_key` 改叫 `prefix`，含义相同。
+
 ## 开发
 
 ```bash
@@ -142,6 +190,13 @@ python3 -m unittest discover -s simulator/prepare -v
 ```bash
 swift test --package-path junit-report/TestReporter
 ```
+
+```bash
+python3 -m unittest discover -s s3-upload -v
+```
+
+s3-upload 的测试对着本地的假 S3（[`fake_s3.py`](s3-upload/fake_s3.py)）真跑脚本：假 S3 用标准库独立验签，
+验签器本身先用 AWS 文档的官方示例校验。脚本固定用 `/bin/bash` 跑，C 和 UTF-8 两种 locale 都跑一遍。
 
 `simulator/prepare/prepare.py` 可以脱离 CI 直接跑（会真的创建一台模拟器）：
 
