@@ -1,7 +1,7 @@
 name: Prepare Simulator
 description: >-
   Find or create an iOS simulator by name and output its UDID.
-  The device is left in Shutdown state; it is never booted or deleted here.
+  The device is left in Shutdown state, or Booted when `uninstall` is set. It is never deleted.
 
 inputs:
   name:
@@ -16,6 +16,13 @@ inputs:
     description: >-
       iOS major version, e.g. "18". The highest installed runtime of that major version that
       supports the device type is used. Leave empty to search all installed iOS runtimes.
+    required: false
+    default: ''
+  uninstall:
+    description: >-
+      Bundle identifiers of apps to uninstall, separated by spaces or newlines, so that tests do not
+      see state left by earlier runs. Setting this boots the device, waits until it is ready and
+      leaves it Booted: put this step after the build and right before the tests.
     required: false
     default: ''
 
@@ -34,4 +41,5 @@ runs:
         DEVICE_NAME: ${{ inputs.name }}
         DEVICE_TYPE: ${{ inputs.device-type }}
         IOS_VERSION: ${{ inputs.ios-version }}
+        UNINSTALL: ${{ inputs.uninstall }}
       run: python3 "$GITHUB_ACTION_PATH/prepare.py"

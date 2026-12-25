@@ -4,7 +4,7 @@ Xcode 项目 CI 里反复出现的几段脚本，收成可复用的 GitHub Actio
 
 | Action | 作用 |
 | --- | --- |
-| [`simulator/prepare`](simulator/prepare) | 按名字找到或创建一台 iOS 模拟器，输出 UDID |
+| [`simulator/prepare`](simulator/prepare) | 按名字找到或创建一台 iOS 模拟器，输出 UDID；可顺带卸载 App，清掉上次测试留下的状态 |
 | [`simulator/shutdown`](simulator/shutdown) | 按 UDID 关闭模拟器，永不失败 |
 | [`junit-report`](junit-report) | 把 `.xcresult` 或 Swift Testing 事件流转成 JUnit XML 并发布为 check run |
 | [`s3-upload`](s3-upload) | 把一个目录上传到 S3 兼容存储（Cloudflare R2、AWS S3），只用系统自带的 curl 签名 |
@@ -17,12 +17,13 @@ Xcode 项目 CI 里反复出现的几段脚本，收成可复用的 GitHub Actio
 ```yaml
 - name: Prepare Simulator
   id: simulator
-  timeout-minutes: 5
+  timeout-minutes: 10
   uses: waylybaye/xcode-actions/simulator/prepare@v1
   with:
     name: CI iPhone 17
     device-type: iPhone 17
     ios-version: '18'
+    uninstall: com.example.app
 
 - name: Test
   run: |
@@ -35,6 +36,9 @@ Xcode 项目 CI 里反复出现的几段脚本，收成可复用的 GitHub Actio
 | `name` | 是 | 设备名。该名字在选中的 runtime 下已有设备就复用，没有才新建 |
 | `device-type` | 是 | 型号名，如 `iPhone 17`（`xcrun simctl list devicetypes` 里的名字） |
 | `ios-version` | 否 | iOS 大版本，如 `18`；留空则在所有已装的 iOS runtime 里找 |
+| `uninstall` | 否 | 要卸载的 App 的 bundle identifier，多个用空格或换行隔开。传了就会启动设备，结束时保持开机 |
+
+**放在编译之后、测试之前。** 传了 `uninstall` 时这一步会启动模拟器，放在编译前面，模拟器会一直占着内存和编译抢。
 
 | 输出 | 说明 |
 | --- | --- |
@@ -44,8 +48,10 @@ Xcode 项目 CI 里反复出现的几段脚本，收成可复用的 GitHub Actio
 
 - 取「支持该型号的最高版本 runtime」。新机型发布时会有只含新机型的专用 runtime，
   直接取最高版本会在 `simctl create` 时报 `Incompatible device`，所以按型号过滤。
-- 同名设备已存在就复用，不存在才新建。结束时设备保证处于 Shutdown 状态（复用的会先关一次）。
-  **不 boot、不删除**：boot 交给 `xcodebuild` 或调用方自己的步骤。
+- 同名设备已存在就复用（先关一次），不存在才新建。**不删除设备**。
+- 不传 `uninstall`：结束时设备处于 Shutdown 状态，boot 交给 `xcodebuild` 或调用方自己的步骤。
+- 传了 `uninstall`：启动设备并等它启动完成，再逐个卸载，结束时设备保持 Booted，直接接测试即可。
+  设备上没有这个 App 也算成功。启动时间算在这一步里，机器忙时可能要好几分钟，超时别设太短。
 - 找不到可用 runtime 时报错退出，不会自动下载 runtime。
 
 设备名怎么起完全由调用方决定，action 不做任何假设。名字相同就是同一台设备，所以可能同时跑的 job
@@ -54,6 +60,13 @@ Xcode 项目 CI 里反复出现的几段脚本，收成可复用的 GitHub Actio
 ```yaml
 name: iPhone 17 (${{ runner.name }})
 ```
+
+### 为什么要卸载
+
+设备是复用的，`xcodebuild test` 又是覆盖安装，App 的 UserDefaults 和文件会一直留到下一次测试，
+测试结果就可能取决于之前跑过什么。卸载会删掉 App 自己的数据；钥匙串、相册和系统设置不受影响，需要的话由测试自己清理。
+
+不用 `simctl erase`：它连系统已下载的资源（如文字识别、语言模型）一起清掉，之后的首次测试会慢很多。
 
 ## simulator/shutdown
 
