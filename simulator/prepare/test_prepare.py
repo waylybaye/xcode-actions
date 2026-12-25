@@ -129,10 +129,18 @@ class MainTests(unittest.TestCase):
   EXISTING_UDID = "UDID-EXISTING"
   CREATED_UDID = "UDID-CREATED"
 
-  def run_main(self, environment, existing_devices, create_error=None):
-    """跑一次 main()，返回 (退出码, step output 内容, stdout, 被 shutdown 的 UDID 列表)。"""
+  def run_main(self, environment, existing_devices, create_error=None, uninstall_error=None):
+    """跑一次 main()，返回 (退出码, step output 内容, stdout, 被 shutdown 的 UDID 列表)。
+
+    对设备的操作（shutdown / boot / uninstall）另按发生顺序记在 self.device_events 里。
+    """
     simctl_calls = []
     shutdown_udids = []
+    device_events = []
+
+    def fake_shutdown(udid):
+      shutdown_udids.append(udid)
+      device_events.append(("shutdown", udid))
 
     def fake_run_simctl(*arguments):
       simctl_calls.append(arguments)
@@ -144,6 +152,11 @@ class MainTests(unittest.TestCase):
         if create_error is not None:
           raise create_error
         return self.CREATED_UDID + "\n"
+      if arguments[0] == "uninstall":
+        device_events.append(arguments)
+        if uninstall_error is not None:
+          raise uninstall_error
+        return ""
       raise AssertionError(f"unexpected simctl call: {arguments}")
 
     with tempfile.TemporaryDirectory() as directory:
@@ -152,7 +165,8 @@ class MainTests(unittest.TestCase):
       stdout = io.StringIO()
       with mock.patch.dict(os.environ, full_environment, clear=True), \
           mock.patch.object(prepare, "run_simctl", fake_run_simctl), \
-          mock.patch.object(prepare, "shutdown_quietly", shutdown_udids.append), \
+          mock.patch.object(prepare, "shutdown_quietly", fake_shutdown), \
+          mock.patch.object(prepare, "boot_and_wait", lambda udid: device_events.append(("boot", udid))), \
           contextlib.redirect_stdout(stdout):
         exit_code = prepare.main()
       step_output = ""
@@ -161,6 +175,7 @@ class MainTests(unittest.TestCase):
           step_output = output_file.read()
 
     self.simctl_calls = simctl_calls
+    self.device_events = device_events
     return exit_code, step_output, stdout.getvalue(), shutdown_udids
 
   def test_creates_device_when_none_exists(self):
@@ -196,6 +211,82 @@ class MainTests(unittest.TestCase):
     self.assertEqual(
       shutdown_udids, [self.EXISTING_UDID],
       "should shut the reused device down exactly once",
+    )
+
+  def test_uninstall_reboots_reused_device_then_removes_each_app(self):
+    exit_code, step_output, _, _ = self.run_main(
+      {
+        "DEVICE_NAME": "CI Phone", "DEVICE_TYPE": "iPhone 16", "IOS_VERSION": "18",
+        "UNINSTALL": "com.example.first  com.example.second\ncom.example.third\n",
+      },
+      existing_devices={
+        IOS_18_10: [{"name": "CI Phone", "udid": self.EXISTING_UDID, "isAvailable": True}],
+      },
+    )
+
+    self.assertEqual(exit_code, 0, "uninstalling apps should succeed")
+    self.assertEqual(
+      self.device_events,
+      [
+        ("shutdown", self.EXISTING_UDID),
+        ("boot", self.EXISTING_UDID),
+        ("uninstall", self.EXISTING_UDID, "com.example.first"),
+        ("uninstall", self.EXISTING_UDID, "com.example.second"),
+        ("uninstall", self.EXISTING_UDID, "com.example.third"),
+      ],
+      "should shut down, boot, then uninstall every listed app",
+    )
+    self.assertEqual(step_output, f"udid={self.EXISTING_UDID}\n", "should output the UDID once")
+
+  def test_uninstall_boots_newly_created_device(self):
+    exit_code, step_output, _, _ = self.run_main(
+      {"DEVICE_NAME": "CI Phone", "DEVICE_TYPE": "iPhone 16", "UNINSTALL": "com.example.app"},
+      existing_devices={},
+    )
+
+    self.assertEqual(exit_code, 0, "uninstalling on a new device should succeed")
+    self.assertEqual(
+      self.device_events,
+      [("boot", self.CREATED_UDID), ("uninstall", self.CREATED_UDID, "com.example.app")],
+      "a new device should end up booted just like a reused one",
+    )
+    self.assertEqual(step_output, f"udid={self.CREATED_UDID}\n", "should output the created UDID")
+
+  def test_blank_uninstall_leaves_device_shut_down(self):
+    existing_devices = {
+      IOS_18_10: [{"name": "CI Phone", "udid": self.EXISTING_UDID, "isAvailable": True}],
+    }
+    for uninstall in [None, "", " \n "]:
+      with self.subTest(uninstall=uninstall):
+        environment = {"DEVICE_NAME": "CI Phone", "DEVICE_TYPE": "iPhone 16", "IOS_VERSION": "18"}
+        if uninstall is not None:
+          environment["UNINSTALL"] = uninstall
+        exit_code, _, _, _ = self.run_main(environment, existing_devices)
+
+        self.assertEqual(exit_code, 0, "a blank uninstall list should succeed")
+        self.assertEqual(
+          self.device_events, [("shutdown", self.EXISTING_UDID)],
+          "should neither boot nor uninstall without a bundle identifier",
+        )
+
+  def test_uninstall_failure_fails_but_still_outputs_udid(self):
+    uninstall_error = subprocess.CalledProcessError(
+      returncode=1, cmd=["xcrun", "simctl", "uninstall"], stderr="Uninstall failed\n",
+    )
+
+    exit_code, step_output, stdout, _ = self.run_main(
+      {"DEVICE_NAME": "CI Phone", "DEVICE_TYPE": "iPhone 16", "UNINSTALL": "com.example.app"},
+      existing_devices={}, uninstall_error=uninstall_error,
+    )
+
+    self.assertEqual(exit_code, 1, "a failing uninstall should fail the step")
+    self.assertIn(
+      "::error::xcrun simctl uninstall failed: Uninstall failed", stdout,
+      "should surface simctl's stderr",
+    )
+    self.assertEqual(
+      step_output, f"udid={self.CREATED_UDID}\n",
+      "should output the UDID so the booted device can still be shut down",
     )
 
   def test_empty_ios_version_creates_on_highest_supporting_runtime(self):

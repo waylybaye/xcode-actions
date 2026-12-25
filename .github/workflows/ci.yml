@@ -129,6 +129,43 @@ jobs:
             exit 1
           fi
 
+      # 造一个只有空 main 的 App 装上去，再让 prepare 卸载它；第二个 ID 没装过，验证它不会让步骤失败。
+      - name: Install a dummy app (uninstall smoke)
+        env:
+          udid: ${{ steps.simulator.outputs.udid }}
+        run: |
+          app="$RUNNER_TEMP/Dummy.app"
+          mkdir -p "$app"
+          echo 'int main(void) { return 0; }' \
+            | xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios18.0-simulator" -x c - -o "$app/Dummy"
+          plutil -create xml1 "$app/Info.plist"
+          plutil -insert CFBundleIdentifier -string com.example.dummy "$app/Info.plist"
+          plutil -insert CFBundleExecutable -string Dummy "$app/Info.plist"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          # 基线：确实装上了，否则后面的「已卸载」说明不了问题
+          xcrun simctl get_app_container "$udid" com.example.dummy
+
+      - name: Prepare simulator (uninstall)
+        uses: ./simulator/prepare
+        with:
+          name: xcode-actions CI
+          device-type: ${{ steps.device.outputs.device_type }}
+          uninstall: com.example.dummy com.example.never-installed
+
+      - name: Dummy app should be gone and the device booted
+        env:
+          udid: ${{ steps.simulator.outputs.udid }}
+        run: |
+          if [[ "$(xcrun simctl list devices booted)" != *"$udid"* ]]; then
+            echo "::error::Expected $udid to be left booted"
+            exit 1
+          fi
+          if xcrun simctl get_app_container "$udid" com.example.dummy 2>/dev/null; then
+            echo "::error::Expected com.example.dummy to be uninstalled"
+            exit 1
+          fi
+
       - name: Shutdown simulator
         if: always()
         uses: ./simulator/shutdown

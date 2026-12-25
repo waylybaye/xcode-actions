@@ -4,12 +4,16 @@
 约定：
 - 设备由「名字 + runtime」唯一确定。同名设备已存在就复用，不存在才新建，跑完不删除。
 - 名字由调用方决定，本脚本不关心它怎么起：要不要按机器、按仓库、按用途区分，都是调用方的事。
-- 结束时设备保证处于 Shutdown 状态：复用的设备会先 shutdown 一次，新建的本来就是。
+- 复用的设备会先 shutdown 一次，清掉上一个 job 可能留下的运行状态。
+- 不传 UNINSTALL 时，结束时设备保证处于 Shutdown 状态。
+- 传了 UNINSTALL 时，会启动设备、等它启动完成再逐个卸载，结束时设备保持 Booted，可直接接测试。
+  simctl uninstall 只能对已启动的设备用，所以「卸载」必然包含「启动并等待」。
 
 输入全部来自环境变量（由 action.yml 传入）：
   DEVICE_NAME  设备名（必填）
   DEVICE_TYPE  型号名，如 "iPhone 17"（必填）
   IOS_VERSION  iOS 大版本，如 "18"；留空表示不限大版本
+  UNINSTALL    要卸载的 App 的 bundle identifier，多个用空格或换行隔开；留空表示不卸载、不启动
 """
 
 from __future__ import annotations
@@ -79,6 +83,14 @@ def shutdown_quietly(udid: str) -> None:
   )
 
 
+def boot_and_wait(udid: str) -> None:
+  """启动设备并等到启动完成；失败时抛 CalledProcessError。
+
+  不捕获输出：启动可能很慢，进度直接写进日志，步骤超时被杀时才看得出卡在哪一步。
+  """
+  subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True)
+
+
 def write_output(name: str, value: str) -> None:
   """写 step output；不在 GitHub Actions 里（本地调试）时打印到 stdout。"""
   output_path = os.environ.get("GITHUB_OUTPUT")
@@ -98,6 +110,7 @@ def main() -> int:
   device_name = os.environ.get("DEVICE_NAME", "").strip()
   device_type = os.environ.get("DEVICE_TYPE", "").strip()
   major_version = os.environ.get("IOS_VERSION", "").strip()
+  apps_to_uninstall = os.environ.get("UNINSTALL", "").split()
 
   if not device_name:
     return fail("name is required")
@@ -119,11 +132,21 @@ def main() -> int:
     else:
       print(f"Reusing {device_name} ({udid}) on {runtime_identifier}")
       shutdown_quietly(udid)
+
+    # 先输出 UDID 再启动：启动或卸载失败时，调用方的收尾步骤仍拿得到 UDID 去关机。
+    write_output("udid", udid)
+
+    if apps_to_uninstall:
+      # flush：子进程直接写 stdout，不先刷出去，日志里这行会排到启动进度后面。
+      print(f"Booting {device_name} to uninstall {', '.join(apps_to_uninstall)}", flush=True)
+      boot_and_wait(udid)
+      for bundle_identifier in apps_to_uninstall:
+        # 设备上没有这个 App 时 simctl 同样以 0 退出，不用先查。
+        run_simctl("uninstall", udid, bundle_identifier)
   except subprocess.CalledProcessError as error:
     command = " ".join(error.cmd)
     return fail(f"{command} failed: {(error.stderr or '').strip()}")
 
-  write_output("udid", udid)
   return 0
 
 
