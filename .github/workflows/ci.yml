@@ -166,6 +166,46 @@ jobs:
             exit 1
           fi
 
+      # 经 action.yml 真跑一遍，验的是输入到环境变量的映射。只看设置文件，不启动设备：开机后的效果托管 runner 上测不准。
+      - name: Prepare simulator (disable services)
+        uses: ./simulator/prepare
+        with:
+          name: xcode-actions CI
+          device-type: ${{ steps.device.outputs.device_type }}
+          disable-unneeded-services: 'true'
+
+      - name: Services should be disabled on iOS 27 only
+        env:
+          udid: ${{ steps.simulator.outputs.udid }}
+        run: |
+          runtime=$(xcrun simctl list devices --json | jq -r --arg udid "$udid" \
+            '.devices | to_entries[] | select(any(.value[]; .udid == $udid)) | .key')
+          case "$runtime" in *.iOS-27-*) expected=true ;; *) expected=false ;; esac
+          settings="/private/var/tmp/com.apple.CoreSimulator.SimDevice.$udid/disabled.plist"
+          # 设备没开过机、也没关过服务时没有这个文件，grep 同样匹配不到，算 false
+          if plutil -p "$settings" | grep -q '"com.apple.homed" => true'; then actual=true; else actual=false; fi
+          echo "$runtime: com.apple.homed disabled = $actual"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Expected com.apple.homed disabled = $expected on $runtime, got '$actual'"
+            exit 1
+          fi
+
+      - name: Prepare simulator (restore services)
+        uses: ./simulator/prepare
+        with:
+          name: xcode-actions CI
+          device-type: ${{ steps.device.outputs.device_type }}
+
+      - name: Services should be restored
+        env:
+          udid: ${{ steps.simulator.outputs.udid }}
+        run: |
+          settings="/private/var/tmp/com.apple.CoreSimulator.SimDevice.$udid/disabled.plist"
+          if plutil -p "$settings" | grep -q '"com.apple.homed" => true'; then
+            echo "::error::Expected com.apple.homed to be restored"
+            exit 1
+          fi
+
       - name: Shutdown simulator
         if: always()
         uses: ./simulator/shutdown
