@@ -81,8 +81,8 @@ name: iPhone 17 (${{ runner.name }})
 - 不传 `uninstall` 也有效：设置在这一步写好，谁启动设备都会读到。
 - 可以随时关掉：不传或传 `'false'` 时，以前由它关掉的服务会恢复；名单以后去掉某个服务也一样。
   它只动自己写过的条目，系统或别人改过的设置不受影响。
-- 设置跟着 UDID 走，**克隆出来的设备不带**。`xcodebuild` 开着 `-parallel-testing-enabled YES` 时，测试跑在克隆体上，
-  所以只有 prepare 的这台设备变轻，跑测试的那台没有变化。
+- 设置跟着 UDID 走，**克隆出来的设备不带**：`xcodebuild` 用多个 worker 并行测试时会克隆设备，克隆体上的服务一个不少。
+  只有一个 worker（`-parallel-testing-worker-count 1`）时直接用原设备，照常生效。
 - 名字相同就是同一台设备：几个 workflow 共用一台时，这个参数要写成一样的，否则服务会来回关掉、恢复。
 
 ## simulator/shutdown
