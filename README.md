@@ -4,7 +4,7 @@ Xcode 项目 CI 里反复出现的几段脚本，收成可复用的 GitHub Actio
 
 | Action | 作用 |
 | --- | --- |
-| [`simulator/prepare`](simulator/prepare) | 按名字找到或创建一台 iOS 模拟器，输出 UDID；可顺带卸载 App，清掉上次测试留下的状态 |
+| [`simulator/prepare`](simulator/prepare) | 按名字找到或创建一台 iOS 模拟器，输出 UDID；可顺带卸载 App、关掉测试用不上的系统服务 |
 | [`simulator/shutdown`](simulator/shutdown) | 按 UDID 关闭模拟器，永不失败 |
 | [`junit-report`](junit-report) | 把 `.xcresult` 或 Swift Testing 事件流转成 JUnit XML 并发布为 check run |
 | [`s3-upload`](s3-upload) | 把一个目录上传到 S3 兼容存储（Cloudflare R2、AWS S3），只用系统自带的 curl 签名 |
@@ -22,8 +22,9 @@ Xcode 项目 CI 里反复出现的几段脚本，收成可复用的 GitHub Actio
   with:
     name: CI iPhone 17
     device-type: iPhone 17
-    ios-version: '18'
+    ios-version: '27'
     uninstall: com.example.app
+    disable-unneeded-services: 'true'
 
 - name: Test
   run: |
@@ -37,6 +38,7 @@ Xcode 项目 CI 里反复出现的几段脚本，收成可复用的 GitHub Actio
 | `device-type` | 是 | 型号名，如 `iPhone 17`（`xcrun simctl list devicetypes` 里的名字） |
 | `ios-version` | 否 | iOS 大版本，如 `18`；留空则在所有已装的 iOS runtime 里找 |
 | `uninstall` | 否 | 要卸载的 App 的 bundle identifier，多个用空格或换行隔开。传了就会启动设备，结束时保持开机 |
+| `disable-unneeded-services` | 否 | `'true'` 时在开机前关掉测试用不上的系统服务，省内存和 CPU；默认 `'false'`。只对 iOS 27 生效 |
 
 **放在编译之后、测试之前。** 传了 `uninstall` 时这一步会启动模拟器，放在编译前面，模拟器会一直占着内存和编译抢。
 
@@ -67,6 +69,21 @@ name: iPhone 17 (${{ runner.name }})
 测试结果就可能取决于之前跑过什么。卸载会删掉 App 自己的数据；钥匙串、相册和系统设置不受影响，需要的话由测试自己清理。
 
 不用 `simctl erase`：它连系统已下载的资源（如文字识别、语言模型）一起清掉，之后的首次测试会慢很多。
+
+### 关掉用不上的系统服务
+
+模拟器每次开机都会启动 Siri、健康、家庭、广告、壁纸等服务，测试用不上，却占内存、抢 CPU。
+`disable-unneeded-services: 'true'` 会在开机前关掉它们，名单和不能关的服务见
+[`unneeded_services.py`](simulator/prepare/unneeded_services.py)。
+
+- **测试要用到这些服务时别打开**，例如 HealthKit、HomeKit、Siri、天气、屏幕使用时间。
+- 只对 iOS 27 的 runtime 生效，其他版本跳过，日志里会说明：iOS 26.5 上关掉同一批服务，快捷指令会反复崩溃重启。
+- 不传 `uninstall` 也有效：设置在这一步写好，谁启动设备都会读到。
+- 可以随时关掉：不传或传 `'false'` 时，以前由它关掉的服务会恢复；名单以后去掉某个服务也一样。
+  它只动自己写过的条目，系统或别人改过的设置不受影响。
+- 设置跟着 UDID 走，**克隆出来的设备不带**。`xcodebuild` 开着 `-parallel-testing-enabled YES` 时，测试跑在克隆体上，
+  所以只有 prepare 的这台设备变轻，跑测试的那台没有变化。
+- 名字相同就是同一台设备：几个 workflow 共用一台时，这个参数要写成一样的，否则服务会来回关掉、恢复。
 
 ## simulator/shutdown
 

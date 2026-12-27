@@ -8,12 +8,14 @@
 - 不传 UNINSTALL 时，结束时设备保证处于 Shutdown 状态。
 - 传了 UNINSTALL 时，会启动设备、等它启动完成再逐个卸载，结束时设备保持 Booted，可直接接测试。
   simctl uninstall 只能对已启动的设备用，所以「卸载」必然包含「启动并等待」。
+- 打开 DISABLE_UNNEEDED_SERVICES 时，在启动之前关掉测试用不上的系统服务；不打开时，把以前关掉的恢复回来。
 
 输入全部来自环境变量（由 action.yml 传入）：
   DEVICE_NAME  设备名（必填）
   DEVICE_TYPE  型号名，如 "iPhone 17"（必填）
   IOS_VERSION  iOS 大版本，如 "18"；留空表示不限大版本
   UNINSTALL    要卸载的 App 的 bundle identifier，多个用空格或换行隔开；留空表示不卸载、不启动
+  DISABLE_UNNEEDED_SERVICES  "true" 关掉用不上的系统服务；留空或 "false" 不关
 """
 
 from __future__ import annotations
@@ -23,6 +25,9 @@ import os
 import subprocess
 import sys
 from typing import Optional
+
+import launchd_settings
+from unneeded_services import UNNEEDED_SERVICE_LABELS, is_verified
 
 
 def version_key(version: str) -> list[int]:
@@ -91,6 +96,34 @@ def boot_and_wait(udid: str) -> None:
   subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True)
 
 
+def parse_switch(value: str) -> Optional[bool]:
+  """解析开关型输入："true" / "false"（不分大小写），留空算 false；写成别的返回 None。"""
+  return {"true": True, "false": False, "": False}.get(value.strip().lower())
+
+
+def update_system_services(udid: str, runtime_identifier: str, disable_unneeded: bool) -> None:
+  """按开关关掉或恢复系统服务，要在设备关机时调用，下一次开机生效。
+
+  关服务只是为了省资源，设置文件读写失败时给出警告、继续往下走，不让测试因此跑不了。
+  """
+  if disable_unneeded and not is_verified(runtime_identifier):
+    print(f"Not disabling unneeded services: only verified on iOS 27, not {runtime_identifier}")
+    disable_unneeded = False
+  labels = UNNEEDED_SERVICE_LABELS if disable_unneeded else []
+
+  directory = launchd_settings.settings_directory(udid)
+  try:
+    # 先恢复：开关关了，或名单里去掉了某个服务，以前关掉的都要放回来。
+    restored = launchd_settings.restore_services(directory, keep=labels)
+    if restored:
+      print(f"Restored {len(restored)} system services disabled by an earlier run")
+    if labels:
+      newly_disabled = launchd_settings.disable_services(directory, labels)
+      print(f"Disabled {len(labels)} unneeded system services ({len(newly_disabled)} newly)")
+  except (OSError, ValueError) as error:
+    print(f"::warning::Could not update the simulator's system services: {error}")
+
+
 def write_output(name: str, value: str) -> None:
   """写 step output；不在 GitHub Actions 里（本地调试）时打印到 stdout。"""
   output_path = os.environ.get("GITHUB_OUTPUT")
@@ -111,11 +144,14 @@ def main() -> int:
   device_type = os.environ.get("DEVICE_TYPE", "").strip()
   major_version = os.environ.get("IOS_VERSION", "").strip()
   apps_to_uninstall = os.environ.get("UNINSTALL", "").split()
+  disable_unneeded_services = parse_switch(os.environ.get("DISABLE_UNNEEDED_SERVICES", ""))
 
   if not device_name:
     return fail("name is required")
   if not device_type:
     return fail("device-type is required")
+  if disable_unneeded_services is None:
+    return fail("disable-unneeded-services must be 'true' or 'false'")
 
   try:
     runtimes = json.loads(run_simctl("list", "runtimes", "--json"))["runtimes"]
@@ -135,6 +171,9 @@ def main() -> int:
 
     # 先输出 UDID 再启动：启动或卸载失败时，调用方的收尾步骤仍拿得到 UDID 去关机。
     write_output("udid", udid)
+
+    # 不启动设备也要做：没传 UNINSTALL 时由后面的 xcodebuild 启动，同样读这份设置。
+    update_system_services(udid, runtime_identifier, disable_unneeded_services)
 
     if apps_to_uninstall:
       # flush：子进程直接写 stdout，不先刷出去，日志里这行会排到启动进度后面。

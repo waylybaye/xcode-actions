@@ -7,13 +7,17 @@ import contextlib
 import io
 import json
 import os
+import plistlib
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
+import launchd_settings
 import prepare
 from prepare import find_device, select_runtime, version_key
+from unneeded_services import UNNEEDED_SERVICE_LABELS
 
 
 def make_runtime(version, device_types, platform="iOS", is_available=True):
@@ -129,11 +133,26 @@ class MainTests(unittest.TestCase):
   EXISTING_UDID = "UDID-EXISTING"
   CREATED_UDID = "UDID-CREATED"
 
+  def setUp(self):
+    # 代替 /private/var/tmp：同一个用例里连跑几次 main()，设备的 launchd 设置会留着
+    temporary_directory = tempfile.TemporaryDirectory()
+    self.addCleanup(temporary_directory.cleanup)
+    self.settings_root = Path(temporary_directory.name)
+
+  def disabled_services(self, udid):
+    """设备的 launchd 设置里关掉了哪些服务；还没有设置文件时返回 None。"""
+    path = self.settings_root / udid / launchd_settings.SETTINGS_FILE_NAME
+    if not path.exists():
+      return None
+    return {label for label, is_disabled in plistlib.loads(path.read_bytes()).items() if is_disabled}
+
   def run_main(self, environment, existing_devices, create_error=None, uninstall_error=None):
     """跑一次 main()，返回 (退出码, step output 内容, stdout, 被 shutdown 的 UDID 列表)。
 
-    对设备的操作（shutdown / boot / uninstall）另按发生顺序记在 self.device_events 里。
+    对设备的操作（shutdown / boot / uninstall）另按发生顺序记在 self.device_events 里，
+    启动那一刻关着哪些服务记在 self.disabled_at_boot 里。
     """
+    self.disabled_at_boot = None
     simctl_calls = []
     shutdown_udids = []
     device_events = []
@@ -141,6 +160,10 @@ class MainTests(unittest.TestCase):
     def fake_shutdown(udid):
       shutdown_udids.append(udid)
       device_events.append(("shutdown", udid))
+
+    def fake_boot(udid):
+      self.disabled_at_boot = self.disabled_services(udid)
+      device_events.append(("boot", udid))
 
     def fake_run_simctl(*arguments):
       simctl_calls.append(arguments)
@@ -166,7 +189,10 @@ class MainTests(unittest.TestCase):
       with mock.patch.dict(os.environ, full_environment, clear=True), \
           mock.patch.object(prepare, "run_simctl", fake_run_simctl), \
           mock.patch.object(prepare, "shutdown_quietly", fake_shutdown), \
-          mock.patch.object(prepare, "boot_and_wait", lambda udid: device_events.append(("boot", udid))), \
+          mock.patch.object(prepare, "boot_and_wait", fake_boot), \
+          mock.patch.object(
+            launchd_settings, "settings_directory", lambda udid: self.settings_root / udid,
+          ), \
           contextlib.redirect_stdout(stdout):
         exit_code = prepare.main()
       step_output = ""
@@ -288,6 +314,108 @@ class MainTests(unittest.TestCase):
       step_output, f"udid={self.CREATED_UDID}\n",
       "should output the UDID so the booted device can still be shut down",
     )
+
+  # MARK: 关掉用不上的系统服务
+
+  IOS_27_ENVIRONMENT = {"DEVICE_NAME": "CI Phone", "DEVICE_TYPE": "iPhone 16", "IOS_VERSION": "27"}
+  IOS_27_DEVICES = {
+    IOS_27_0: [{"name": "CI Phone", "udid": EXISTING_UDID, "isAvailable": True}],
+  }
+
+  def test_services_are_left_alone_by_default(self):
+    for value in [None, "", "false"]:
+      with self.subTest(value=value):
+        environment = dict(self.IOS_27_ENVIRONMENT)
+        if value is not None:
+          environment["DISABLE_UNNEEDED_SERVICES"] = value
+        exit_code, _, stdout, _ = self.run_main(environment, self.IOS_27_DEVICES)
+
+        self.assertEqual(exit_code, 0, "preparing without the switch should succeed")
+        self.assertIsNone(
+          self.disabled_services(self.EXISTING_UDID), "should not write any launchd settings",
+        )
+        self.assertNotIn("services", stdout, "should not mention services at all")
+
+  def test_services_are_disabled_without_booting(self):
+    exit_code, _, _, _ = self.run_main(
+      {**self.IOS_27_ENVIRONMENT, "DISABLE_UNNEEDED_SERVICES": "true"}, self.IOS_27_DEVICES,
+    )
+
+    self.assertEqual(exit_code, 0, "disabling services should succeed")
+    self.assertEqual(
+      self.disabled_services(self.EXISTING_UDID), set(UNNEEDED_SERVICE_LABELS),
+      "should be ready for whoever boots the device later",
+    )
+    self.assertEqual(
+      self.device_events, [("shutdown", self.EXISTING_UDID)], "should not boot the device itself",
+    )
+
+  def test_services_are_disabled_before_new_device_boots(self):
+    exit_code, _, _, _ = self.run_main(
+      {
+        **self.IOS_27_ENVIRONMENT, "UNINSTALL": "com.example.app",
+        "DISABLE_UNNEEDED_SERVICES": "True",
+      },
+      existing_devices={},
+    )
+
+    self.assertEqual(exit_code, 0, "disabling services on a new device should succeed")
+    self.assertEqual(
+      self.disabled_at_boot, set(UNNEEDED_SERVICE_LABELS),
+      "services must already be disabled when the device boots",
+    )
+
+  def test_services_are_restored_when_switched_off(self):
+    self.run_main(
+      {**self.IOS_27_ENVIRONMENT, "DISABLE_UNNEEDED_SERVICES": "true"}, self.IOS_27_DEVICES,
+    )
+    self.assertIn(
+      "com.apple.homed", self.disabled_services(self.EXISTING_UDID),
+      "baseline: services are disabled",
+    )
+
+    exit_code, _, stdout, _ = self.run_main(
+      {**self.IOS_27_ENVIRONMENT, "UNINSTALL": "com.example.app"}, self.IOS_27_DEVICES,
+    )
+
+    self.assertEqual(exit_code, 0, "restoring services should succeed")
+    self.assertEqual(self.disabled_at_boot, set(), "all services should be back before booting")
+    self.assertIn("Restored", stdout, "should say that services were restored")
+
+  def test_services_are_not_disabled_on_unverified_runtime(self):
+    exit_code, _, stdout, _ = self.run_main(
+      {
+        "DEVICE_NAME": "CI Phone", "DEVICE_TYPE": "iPhone 16", "IOS_VERSION": "18",
+        "DISABLE_UNNEEDED_SERVICES": "true",
+      },
+      existing_devices={},
+    )
+
+    self.assertEqual(exit_code, 0, "the switch should be harmless on other runtimes")
+    self.assertIsNone(self.disabled_services(self.CREATED_UDID), "should not write any settings")
+    self.assertIn("only verified on iOS 27", stdout, "should explain why it was skipped")
+
+  def test_unreadable_service_settings_only_warn(self):
+    directory = self.settings_root / self.EXISTING_UDID
+    directory.mkdir()
+    (directory / launchd_settings.SETTINGS_FILE_NAME).write_bytes(b"garbage")
+
+    exit_code, step_output, stdout, _ = self.run_main(
+      {**self.IOS_27_ENVIRONMENT, "DISABLE_UNNEEDED_SERVICES": "true"}, self.IOS_27_DEVICES,
+    )
+
+    self.assertEqual(exit_code, 0, "tests can still run on a device with all services")
+    self.assertEqual(step_output, f"udid={self.EXISTING_UDID}\n", "should still output the UDID")
+    self.assertIn("::warning::", stdout, "should warn that services were not disabled")
+
+  def test_invalid_switch_value_fails_before_calling_simctl(self):
+    exit_code, _, stdout, _ = self.run_main(
+      {**self.IOS_27_ENVIRONMENT, "DISABLE_UNNEEDED_SERVICES": "yes"}, self.IOS_27_DEVICES,
+    )
+
+    self.assertEqual(exit_code, 1, "a misspelled value should fail instead of being ignored")
+    self.assertIn("must be 'true' or 'false'", stdout, "should name the accepted values")
+    self.assertEqual(self.simctl_calls, [], "should not call simctl with invalid inputs")
 
   def test_empty_ios_version_creates_on_highest_supporting_runtime(self):
     exit_code, _, _, _ = self.run_main(

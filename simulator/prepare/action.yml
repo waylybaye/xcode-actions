@@ -25,6 +25,13 @@ inputs:
       leaves it Booted: put this step after the build and right before the tests.
     required: false
     default: ''
+  disable-unneeded-services:
+    description: >-
+      Set to 'true' to turn off system services that tests do not need (Siri, Health, HomeKit,
+      wallpaper, ...) before the device boots, which saves memory and CPU. Only applies to iOS 27
+      runtimes. Services turned off by this action are turned back on when a later run leaves it out.
+    required: false
+    default: 'false'
 
 outputs:
   udid:
@@ -42,4 +49,5 @@ runs:
         DEVICE_TYPE: ${{ inputs.device-type }}
         IOS_VERSION: ${{ inputs.ios-version }}
         UNINSTALL: ${{ inputs.uninstall }}
+        DISABLE_UNNEEDED_SERVICES: ${{ inputs.disable-unneeded-services }}
       run: python3 "$GITHUB_ACTION_PATH/prepare.py"
